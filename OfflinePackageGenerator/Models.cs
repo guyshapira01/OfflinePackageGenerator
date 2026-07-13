@@ -31,5 +31,6 @@ namespace OfflinePackageGenerator
         public string OutputDirectory { get; set; }
         public int CatalogCount { get; set; }
         public int ImageCount { get; set; }
+        public int FailedCatalogs { get; set; }
     }
 }

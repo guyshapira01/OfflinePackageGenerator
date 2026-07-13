@@ -28,16 +28,63 @@ namespace OfflinePackageGenerator
             {
                 using(var log=new FileLogger(_addKey.Text.Trim()))
                 {
-                    var cfg=AppConfiguration.Load(_command.IniPath); var pub=new PackagePublisher(cfg,log);
+                    var report = new ErrorReport(_addKey.Text.Trim(), log.LogPath);
+                    var cfg=AppConfiguration.Load(_command.IniPath); var pub=new PackagePublisher(cfg,log,report);
                     var progress=new Progress<PublishProgress>(x=>{_progress.Value=Math.Max(0,Math.Min(100,x.Percent));_status.Text=x.Message;});
-                    var result=await pub.PublishAsync(_addKey.Text.Trim(),progress); ExitCode=0;
-                    MessageBox.Show($"ההפקה הסתיימה בהצלחה.\r\n\r\nהתיקייה: {result.OutputDirectory}","Offline Package",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    PublishResult result = null;
+                    try
+                    {
+                        result = await pub.PublishAsync(_addKey.Text.Trim(), progress);
+                        ExitCode = (result.FailedCatalogs == 0 && !report.HasFatal && report.RowErrorCount == 0) ? 0 : 2; // 0=clean, 2=completed with warnings/failures
+                    }
+                    catch (Exception exRun)
+                    {
+                        ExitCode = 1;
+                        log.Fatal(exRun.ToString());
+                        report.AddFatal(exRun.Message);
+                        throw;
+                    }
+                    finally
+                    {
+                        report.Complete();
+                    }
+
+                    string htmlPath = null;
+                    try { htmlPath = HtmlReportWriter.Write(report); }
+                    catch (Exception exHtml) { log.Warn("HTML report generation failed: " + exHtml.Message); }
+
+                    string summary = BuildSummary(result, report);
+                    MessageBox.Show(summary, "Offline Package", MessageBoxButtons.OK,
+                        (result.FailedCatalogs == 0 && report.RowErrorCount == 0) ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+
+                    if (!string.IsNullOrEmpty(htmlPath) && File.Exists(htmlPath))
+                    {
+                        try { Process.Start(new ProcessStartInfo(htmlPath) { UseShellExecute = true }); }
+                        catch (Exception exOpen) { log.Warn("Could not open HTML report: " + exOpen.Message); }
+                    }
+
                     Process.Start(new ProcessStartInfo("explorer.exe", "\""+result.OutputDirectory+"\"") { UseShellExecute=true });
                     if(_command.AutoClose) Close();
                 }
             }
             catch(Exception ex){ExitCode=1;MessageBox.Show(ex.Message,"שגיאה בהפקה",MessageBoxButtons.OK,MessageBoxIcon.Error);}
             finally{_publish.Enabled=true;}
+        }
+
+        private static string BuildSummary(PublishResult result, ErrorReport report)
+        {
+            if (result == null) return "ההפקה נכשלה. ראה את קובץ הלוג.";
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine(result.FailedCatalogs == 0 ? "ההפקה הסתיימה בהצלחה." : $"ההפקה הסתיימה עם {result.FailedCatalogs} קטלוגים שנכשלו.");
+            sb.AppendLine();
+            sb.AppendLine($"תיקייה: {result.OutputDirectory}");
+            sb.AppendLine($"קטלוגים: {result.CatalogCount} (נכשלו: {result.FailedCatalogs})");
+            sb.AppendLine($"תמונות: בקשות={report.ImagesRequested}, הועתקו={report.ImagesCopied}, חסרות={report.ImagesMissing}, שונו-גודל={report.ImagesResized}, כשלי-Resize={report.ImagesResizeFailed}");
+            sb.AppendLine($"שגיאות רשומה: {report.RowErrorCount}");
+            if (report.RowErrorCount > 0 || report.ImageFailureCount > 0)
+                sb.AppendLine($"דוח שגיאות: {report.CsvPath}");
+            sb.AppendLine($"סיכום JSON: {report.JsonPath}");
+            return sb.ToString();
         }
     }
 }

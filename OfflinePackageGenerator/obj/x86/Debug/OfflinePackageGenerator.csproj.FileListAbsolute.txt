@@ -1,0 +1,8 @@
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\bin\Debug\OfflinePackageGenerator.exe.config
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\bin\Debug\OfflinePackageGenerator.exe
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\bin\Debug\OfflinePackageGenerator.pdb
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\obj\x86\Debug\OfflinePackageGenerator.csproj.AssemblyReference.cache
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\obj\x86\Debug\OfflinePackageGenerator.csproj.CoreCompileInputs.cache
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\obj\x86\Debug\OfflinePackageGenerator.exe
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\obj\x86\Debug\OfflinePackageGenerator.pdb
+C:\Users\User\Downloads\OfflinePackageGenerator\OfflinePackageGenerator\obj\x86\Debug\OfflinePackageGenerator.exe.config

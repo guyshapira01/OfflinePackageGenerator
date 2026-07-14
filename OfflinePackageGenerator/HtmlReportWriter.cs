@@ -25,7 +25,12 @@ namespace OfflinePackageGenerator
             int catalogsSucceeded = catalogs.Count(c => c.Status == "Succeeded");
             long rowsInserted = tables.Sum(t => t.Inserted);
             long rowsSkipped = tables.Sum(t => t.Skipped);
-            double duration = ((report.FinishedAt ?? System.DateTime.Now) - report.StartedAt).TotalSeconds;
+            long totalSqlMs = tables.Sum(t => t.SqlMs);
+            long totalAccessMs = tables.Sum(t => t.AccessMs);
+            long slowestAccessMs = tables.Count > 0 ? tables.Max(t => t.AccessMs) : 0;
+            double durationSeconds = ((report.FinishedAt ?? System.DateTime.Now) - report.StartedAt).TotalSeconds;
+            var durationTs = System.TimeSpan.FromSeconds(durationSeconds);
+            string durationText = string.Format(CultureInfo.InvariantCulture, "{0} שעות {1} דקות {2} שניות", (int)durationTs.TotalHours, durationTs.Minutes, durationTs.Seconds);
 
             bool hasErrors = catalogsFailed > 0 || fatals.Count > 0;
             bool hasWarnings = report.RowErrorCount > 0 || report.ImagesMissing > 0 || report.ImagesResizeFailed > 0 || rowsSkipped > 0;
@@ -54,7 +59,7 @@ footer{margin-top:24px;color:#888;font-size:12px;}
             sb.Append("<h1>דוח הפקת Offline Package</h1>");
             sb.Append("<div class=\"small\">CD: <b>").Append(H(report.CdName)).Append("</b> · AddKey: <b>").Append(H(report.AddKey))
               .Append("</b> · הופק: ").Append(H(report.StartedAt.ToString("yyyy-MM-dd HH:mm:ss")))
-              .Append(" · משך: ").Append(duration.ToString("F1", CultureInfo.InvariantCulture)).Append(" שניות</div>");
+              .Append(" · משך: ").Append(H(durationText)).Append("</div>");
 
             string overallCls = hasErrors ? "err" : (hasWarnings ? "warn" : "ok");
             string overallText = hasErrors ? "הסתיים עם כשלים" : (hasWarnings ? "הסתיים עם אזהרות" : "הסתיים בהצלחה");
@@ -65,10 +70,12 @@ footer{margin-top:24px;color:#888;font-size:12px;}
             sb.Append(Card("תמונות חסרות", report.ImagesMissing.ToString(), report.ImagesMissing > 0 ? "warn" : "ok"));
             sb.Append(Card("Resize נכשל", report.ImagesResizeFailed.ToString(), report.ImagesResizeFailed > 0 ? "warn" : "ok"));
             sb.Append(Card("שורות שהוכנסו", rowsInserted.ToString("N0"), "ok"));
+            sb.Append(Card("זמן SQL כולל (שנ)", (totalSqlMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture), "ok"));
+            sb.Append(Card("זמן Access כולל (שנ)", (totalAccessMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture), totalAccessMs > totalSqlMs ? "warn" : "ok"));
             sb.Append("</div>");
 
             // Catalogs
-            sb.Append("<h2>קטלוגים</h2><table><thead><tr><th>Key</th><th>סטטוס</th><th>משך (שניות)</th><th>שגיאה</th></tr></thead><tbody>");
+            sb.Append("<h2>קטלוגים</h2><table><thead><tr><th>Key</th><th>סטטוס</th><th>משך (שנ)</th><th>SQL (שנ)</th><th>Access (שנ)</th><th>שגיאה</th></tr></thead><tbody>");
             foreach (var c in catalogs)
             {
                 string cls = c.Status == "Failed" ? "bad" : "okrow";
@@ -76,6 +83,8 @@ footer{margin-top:24px;color:#888;font-size:12px;}
                 sb.Append("<tr class=\"").Append(cls).Append("\"><td>").Append(H(c.CatalogKey))
                   .Append("</td><td><span class=\"").Append(badge).Append("\">").Append(H(c.Status)).Append("</span></td><td>")
                   .Append(c.DurationSeconds.ToString("F1", CultureInfo.InvariantCulture))
+                  .Append("</td><td>").Append((c.SqlMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture))
+                  .Append("</td><td>").Append((c.AccessMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture))
                   .Append("</td><td>").Append(H(c.Error)).Append("</td></tr>");
             }
             sb.Append("</tbody></table>");
@@ -90,15 +99,25 @@ footer{margin-top:24px;color:#888;font-size:12px;}
               .Append("</tr></tbody></table>");
 
             // Tables
-            sb.Append("<h2>טבלאות</h2><table><thead><tr><th>Catalog</th><th>Table</th><th>Loaded</th><th>Inserted</th><th>Skipped</th></tr></thead><tbody>");
-            foreach (var t in tables)
+            sb.Append("<h2>טבלאות</h2><div class=\"small\">שורות מודגשות בכתום = הכי איטיות (Access). אדום = Skipped>0.</div>");
+            sb.Append("<table><thead><tr><th>Catalog</th><th>Table</th><th>Loaded</th><th>Inserted</th><th>Skipped</th><th>SQL (ms)</th><th>Access (ms)</th><th>rows/sec</th></tr></thead><tbody>");
+            foreach (var t in tables.OrderByDescending(x => x.AccessMs))
             {
-                string cls = t.Skipped > 0 ? "bad" : (t.Loaded > 0 ? "okrow" : "");
+                string cls;
+                if (t.Skipped > 0) cls = "bad";
+                else if (slowestAccessMs > 0 && t.AccessMs >= slowestAccessMs / 2 && t.AccessMs > 500) cls = "warnrow";
+                else if (t.Loaded > 0) cls = "okrow";
+                else cls = "";
+                long rowsPerSec = t.AccessMs > 0 ? (t.Inserted * 1000L / t.AccessMs) : 0;
                 sb.Append("<tr class=\"").Append(cls).Append("\"><td>").Append(H(t.CatalogKey))
                   .Append("</td><td>").Append(H(t.Table))
                   .Append("</td><td>").Append(t.Loaded)
                   .Append("</td><td>").Append(t.Inserted)
-                  .Append("</td><td>").Append(t.Skipped).Append("</td></tr>");
+                  .Append("</td><td>").Append(t.Skipped)
+                  .Append("</td><td>").Append(t.SqlMs)
+                  .Append("</td><td>").Append(t.AccessMs)
+                  .Append("</td><td>").Append(rowsPerSec > 0 ? rowsPerSec.ToString("N0") : "-")
+                  .Append("</td></tr>");
             }
             sb.Append("</tbody></table>");
 

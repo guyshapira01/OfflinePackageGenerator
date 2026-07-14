@@ -166,6 +166,8 @@ namespace OfflinePackageGenerator
                 sb.Append("\"key\":").Append(Json(c.CatalogKey)).Append(',');
                 sb.Append("\"status\":").Append(Json(c.Status)).Append(',');
                 sb.Append("\"durationSeconds\":").Append(c.DurationSeconds.ToString("F1", CultureInfo.InvariantCulture)).Append(',');
+                sb.Append("\"sqlMs\":").Append(c.SqlMs).Append(',');
+                sb.Append("\"accessMs\":").Append(c.AccessMs).Append(',');
                 sb.Append("\"error\":").Append(Json(c.Error));
                 sb.Append('}');
             }
@@ -181,7 +183,9 @@ namespace OfflinePackageGenerator
                 sb.Append("\"table\":").Append(Json(t.Table)).Append(',');
                 sb.Append("\"loaded\":").Append(t.Loaded).Append(',');
                 sb.Append("\"inserted\":").Append(t.Inserted).Append(',');
-                sb.Append("\"skipped\":").Append(t.Skipped);
+                sb.Append("\"skipped\":").Append(t.Skipped).Append(',');
+                sb.Append("\"sqlMs\":").Append(t.SqlMs).Append(',');
+                sb.Append("\"accessMs\":").Append(t.AccessMs);
                 sb.Append('}');
             }
             sb.Append("],");
@@ -261,6 +265,10 @@ namespace OfflinePackageGenerator
             public long Loaded;
             public long Inserted;
             public long Skipped;
+            /// <summary>Total time spent querying SQL Server for this table (ms).</summary>
+            public long SqlMs;
+            /// <summary>Total time spent inserting into Access for this table (ms).</summary>
+            public long AccessMs;
         }
 
         internal sealed class CatalogStats
@@ -268,6 +276,10 @@ namespace OfflinePackageGenerator
             public string CatalogKey;
             public string Status = "Pending";
             public double DurationSeconds;
+            /// <summary>Aggregated SQL time for this catalog (ms).</summary>
+            public long SqlMs;
+            /// <summary>Aggregated Access write time for this catalog (ms).</summary>
+            public long AccessMs;
             public string Error;
         }
     }

@@ -29,36 +29,83 @@ namespace OfflinePackageGenerator
                 await main.OpenAsync();
                 await main.ExecuteAsync("DELETE FROM T_CAT_NODES_TMP"); await main.ExecuteAsync("DELETE FROM T_CAT_CATALOG_PKEYS_TMP");
                 await InsertCdRows(main, cd);
-                int index = 0;
-                foreach (var catalog in cd.Catalogs)
+
+                // Process catalogs in parallel (bounded). Each catalog builds its own per-catalog
+                // mdb independently; the merge into the master mdb is serialized because only one
+                // writer is attached to it.
+                const int MaxParallelCatalogs = 20;
+                var catalogGate = new System.Threading.SemaphoreSlim(MaxParallelCatalogs, MaxParallelCatalogs);
+                var mergeGate = new System.Threading.SemaphoreSlim(1, 1);
+                int completed = 0;
+                int totalCats = cd.Catalogs.Count;
+
+                var catalogTasks = cd.Catalogs.Select((catalog, i) => Task.Run(async () =>
                 {
-                    index++;
-                    var catStats = _report?.GetCatalogStats(catalog.Key);
-                    var startedAt = DateTime.Now;
-                    Report(progress, 10 + index * 55 / cd.Catalogs.Count, $"מייצא קטלוג {index}/{cd.Catalogs.Count}: {catalog.HebrewDescription}");
-                    string perPath = Path.Combine(output, catalog.Key + ".mdb");
+                    int index = i + 1;
+                    await catalogGate.WaitAsync().ConfigureAwait(false);
                     try
                     {
-                        File.Copy(_cfg.EmptyMdbPath, perPath, true);
-                        using (var single = new AccessWriter(perPath, _cfg.AccessProvider, _log, _report))
+                        var catStats = _report?.GetCatalogStats(catalog.Key);
+                        var startedAt = DateTime.Now;
+                        string perPath = Path.Combine(output, catalog.Key + ".mdb");
+                        try
                         {
-                            await single.OpenAsync();
-                            main.CurrentCatalogKey = catalog.Key;
-                            single.CurrentCatalogKey = catalog.Key;
-                            await ExportCatalogAsync(catalog, index, main, single);
+                            File.Copy(_cfg.EmptyMdbPath, perPath, true);
+                            using (var single = new AccessWriter(perPath, _cfg.AccessProvider, _log, _report))
+                            {
+                                await single.OpenAsync();
+                                single.CurrentCatalogKey = catalog.Key;
+                                await ExportCatalogAsync(catalog, index, single);
+                            }
+
+                            // Merge per-catalog mdb into the master mdb. Only one merge at a time
+                            // because the master AccessWriter/OleDbConnection is not thread-safe.
+                            await mergeGate.WaitAsync().ConfigureAwait(false);
+                            try
+                            {
+                                main.CurrentCatalogKey = catalog.Key;
+                                string quotedPerPath = perPath.Replace("'", "''");
+                                foreach (var map in TableMaps)
+                                {
+                                    try
+                                    {
+                                        await main.ExecuteAsync($"INSERT INTO [{map.Target}] SELECT * FROM [{map.Target}] IN '{quotedPerPath}'");
+                                    }
+                                    catch (Exception mergeEx)
+                                    {
+                                        _log.Warn($"Merge into main failed for [{map.Target}] from {perPath}: {mergeEx.Message}");
+                                    }
+                                }
+                                // TMP tables are written only to the per-catalog mdb by ExportCatalogAsync;
+                                // pull them into main here so the final flatten still works.
+                                try { await main.ExecuteAsync($"INSERT INTO T_CAT_NODES_TMP SELECT * FROM T_CAT_NODES_TMP IN '{quotedPerPath}'"); }
+                                catch (Exception ex) { _log.Warn($"Merge T_CAT_NODES_TMP failed from {perPath}: {ex.Message}"); }
+                                try { await main.ExecuteAsync($"INSERT INTO T_CAT_CATALOG_PKEYS_TMP SELECT * FROM T_CAT_CATALOG_PKEYS_TMP IN '{quotedPerPath}'"); }
+                                catch (Exception ex) { _log.Warn($"Merge T_CAT_CATALOG_PKEYS_TMP failed from {perPath}: {ex.Message}"); }
+                            }
+                            finally { mergeGate.Release(); }
+
+                            if (catStats != null) { catStats.Status = "Succeeded"; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
+                            int done = System.Threading.Interlocked.Increment(ref completed);
+                            // Compute overall percent for catalog processing and include it in the message
+                            int percentForCatalogs = 10 + done * 55 / Math.Max(1, totalCats);
+                            if (percentForCatalogs > 100) percentForCatalogs = 100;
+                            Report(progress, percentForCatalogs, $"מייצא קטלוג {done}/{totalCats}: {catalog.HebrewDescription}");
+                            _log.Info($"Catalog {catalog.Key} exported in {(DateTime.Now - startedAt).TotalSeconds:F1}s (sqlMs={catStats?.SqlMs ?? 0}, accessMs={catStats?.AccessMs ?? 0})");
                         }
-                        if (catStats != null) { catStats.Status = "Succeeded"; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
-                        _log.Info($"Catalog {catalog.Key} exported in {(DateTime.Now - startedAt).TotalSeconds:F1}s");
+                        catch (Exception ex)
+                        {
+                            System.Threading.Interlocked.Increment(ref failedCatalogs);
+                            if (catStats != null) { catStats.Status = "Failed"; catStats.Error = ex.Message; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
+                            _log.Error($"Catalog {catalog.Key} FAILED: {ex}");
+                            _report?.AddFatal($"Catalog {catalog.Key} failed: {ex.Message}");
+                            // Continue with next catalog – one failure must not abort the whole CD.
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        failedCatalogs++;
-                        if (catStats != null) { catStats.Status = "Failed"; catStats.Error = ex.Message; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
-                        _log.Error($"Catalog {catalog.Key} FAILED: {ex}");
-                        _report?.AddFatal($"Catalog {catalog.Key} failed: {ex.Message}");
-                        // Continue with next catalog – one failure must not abort the whole CD.
-                    }
-                }
+                    finally { catalogGate.Release(); }
+                })).ToArray();
+
+                await Task.WhenAll(catalogTasks);
                 await main.ExecuteAsync("INSERT INTO T_CAT_NODES (PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20) SELECT DISTINCT PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20 FROM T_CAT_NODES_TMP");
                 await main.ExecuteAsync("INSERT INTO T_CAT_CATALOG_PKEYS SELECT DISTINCT * FROM T_CAT_CATALOG_PKEYS_TMP");
             }
@@ -91,7 +138,7 @@ namespace OfflinePackageGenerator
             foreach (var c in cd.Catalogs) await main.ExecuteAsync($"INSERT INTO T_CAT_CD_CATALOG (PCDKEY,PCDNUMBER,PKEY,PCATALOGID) VALUES('{Q(cd.Key)}','{Q(cd.Number)}','{Q(c.Key)}','{Q(c.CatalogId)}')");
         }
 
-        private async Task InsertReported(AccessWriter writer, string tableName, DataTable data, string catalogKey)
+        private async Task InsertReported(AccessWriter writer, string tableName, DataTable data, string catalogKey, long sqlMs = 0)
         {
             long loaded = data?.Rows.Count ?? 0;
             var res = await writer.InsertRowsAsync(tableName, data);
@@ -101,35 +148,63 @@ namespace OfflinePackageGenerator
                 System.Threading.Interlocked.Add(ref stats.Loaded, loaded);
                 System.Threading.Interlocked.Add(ref stats.Inserted, res.Inserted);
                 System.Threading.Interlocked.Add(ref stats.Skipped, res.Skipped);
+                System.Threading.Interlocked.Add(ref stats.SqlMs, sqlMs);
+                System.Threading.Interlocked.Add(ref stats.AccessMs, res.ElapsedMs);
             }
-            if (res.Skipped > 0) _log.Warn($"[{catalogKey}] {tableName}: inserted={res.Inserted}, skipped={res.Skipped}/{loaded}");
+            var catStats = _report?.GetCatalogStats(catalogKey);
+            if (catStats != null)
+            {
+                System.Threading.Interlocked.Add(ref catStats.SqlMs, sqlMs);
+                System.Threading.Interlocked.Add(ref catStats.AccessMs, res.ElapsedMs);
+            }
+            if (res.Skipped > 0) _log.Warn($"[{catalogKey}] {tableName}: inserted={res.Inserted}, skipped={res.Skipped}/{loaded} sqlMs={sqlMs} accessMs={res.ElapsedMs}");
         }
 
-        private async Task ExportCatalogAsync(CatalogDefinition catalog, int catalogIndex, AccessWriter main, AccessWriter single)
+        private async Task ExportCatalogAsync(CatalogDefinition catalog, int catalogIndex, AccessWriter single)
         {
-            var nodes = await _sql.QueryAsync(@"WITH tree AS (
+            var nodesTimed = await _sql.QueryTimedAsync(@"WITH tree AS (
 SELECT PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20 
 FROM T_CAT_NODES WHERE PKEY=@key
 UNION ALL 
 SELECT n.PKEY,n.PPARENTKEY,n.POBJECTTYPE,n.PGLOBALSTATUS,n.PNPROP1,n.PNPROP2,n.PNPROP3,n.PNPROP4,n.PNPROP5,n.PNPROP6,n.PNPROP7,n.PNPROP8,n.PNPROP9,n.PNPROP10,n.PNPROP11,n.PNPROP12,n.PNPROP13,n.PNPROP14,n.PNPROP15,n.PNPROP16,n.PNPROP17,n.PNPROP18,n.PNPROP19,n.PNPROP20 
 FROM T_CAT_NODES n JOIN tree t ON n.PPARENTKEY=t.PKEY)
 SELECT * FROM tree OPTION (MAXRECURSION 0)", new Dictionary<string, object> { ["@key"] = catalog.Key });
-            await InsertReported(main, "T_CAT_NODES_TMP", nodes, catalog.Key);
-            await InsertReported(single, "T_CAT_NODES_TMP", nodes, catalog.Key);
+            var nodes = nodesTimed.Table;
+            // TMP tables live only in the per-catalog mdb here – the master mdb pulls them
+            // in later via INSERT ... IN 'file.mdb' under the merge lock.
+            await InsertReported(single, "T_CAT_NODES_TMP", nodes, catalog.Key, nodesTimed.ElapsedMs);
             var pkeys = nodes.DefaultView.ToTable(false, "PKEY", "PPARENTKEY", "POBJECTTYPE", "PGLOBALSTATUS"); pkeys.Columns.Add("PKEYCATALOG", typeof(string)); foreach (DataRow r in pkeys.Rows) r["PKEYCATALOG"] = catalog.Key;
-            await InsertReported(main, "T_CAT_CATALOG_PKEYS_TMP", pkeys, catalog.Key);
             await InsertReported(single, "T_CAT_CATALOG_PKEYS_TMP", pkeys, catalog.Key);
 
             var keys = nodes.Rows.Cast<DataRow>().Select(r => Convert.ToString(r["PKEY"])).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
-            foreach (var map in TableMaps)
+
+            // Fire all mapped SQL queries in parallel. Each opens its own SqlConnection, so they do not share state.
+            var loadTasks = TableMaps.Select(m => LoadMappedTableTimed(m, catalog.Key, keys)).ToArray();
+            var loadedResults = await Task.WhenAll(loadTasks);
+
+            for (int i = 0; i < TableMaps.Length; i++)
             {
-                var data = await LoadMappedTable(map, catalog.Key, keys);
+                var map = TableMaps[i];
+                var loaded = loadedResults[i];
+                var data = loaded.Table;
+                if (map.ExcludeColumns != null && data.Columns.Count > 0)
+                {
+                    var toRemove = data.Columns.Cast<DataColumn>().Where(c => map.ExcludeColumns.Contains(c.ColumnName)).Select(c => c.ColumnName).ToList();
+                    foreach (var name in toRemove) data.Columns.Remove(name);
+                }
                 if (map.Target == "T_CAT_CATALOG" && data.Columns.Contains("PIMPORTSTATUS")) foreach (DataRow r in data.Rows) r["PIMPORTSTATUS"] = catalogIndex;
-                await InsertReported(main, map.Target, data, catalog.Key);
-                await InsertReported(single, map.Target, data, catalog.Key);
+                await InsertReported(single, map.Target, data, catalog.Key, loaded.ElapsedMs);
             }
             await single.ExecuteAsync("INSERT INTO T_CAT_NODES (PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20) SELECT DISTINCT PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20 FROM T_CAT_NODES_TMP");
             await single.ExecuteAsync("INSERT INTO T_CAT_CATALOG_PKEYS SELECT DISTINCT * FROM T_CAT_CATALOG_PKEYS_TMP");
+        }
+
+        private async Task<SqlRepository.TimedQuery> LoadMappedTableTimed(TableMap map, string catalogKey, List<string> keys)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var t = await LoadMappedTable(map, catalogKey, keys);
+            sw.Stop();
+            return new SqlRepository.TimedQuery { Table = t, ElapsedMs = sw.ElapsedMilliseconds };
         }
 
         private async Task<DataTable> LoadMappedTable(TableMap map, string catalogKey, List<string> keys)
@@ -180,46 +255,17 @@ SELECT * FROM tree OPTION (MAXRECURSION 0)", new Dictionary<string, object> { ["
                 }
                 
                 DataTable t = null;
-                bool success = false;
-                
-                // Try primary column name
                 try
                 {
                     t = await _sql.QueryAsync($"SELECT * FROM {map.Source} WHERE {col} IN ({string.Join(",",names)})", args);
-                    success = true;
                 }
                 catch (Exception ex)
                 {
                     _log.Error($"Failed to load table {map.Source} with column {col}: {ex.Message}");
-                    
-                    // Try alternative column names for ParentKey (only if no custom column specified)
-                    if (map.Filter == FilterKind.ParentKey && string.IsNullOrEmpty(map.CustomColumn))
-                    {
-                        foreach (var altCol in new[] { "PKEYPARENT", "PKEY_PARENT", "PARENTKEY", "PARENT_KEY" })
-                        {
-                            try
-                            {
-                                _log.Info($"Trying alternative column: {altCol} for table {map.Source}");
-                                t = await _sql.QueryAsync($"SELECT * FROM {map.Source} WHERE {altCol} IN ({string.Join(",",names)})", args);
-                                _log.Info($"✓ Success with column {altCol} for table {map.Source}");
-                                success = true;
-                                break;
-                            }
-                            catch
-                            {
-                                // Continue to next alternative
-                            }
-                        }
-                    }
-                    
-                    // If still failed, log and skip this table
-                    if (!success)
-                    {
-                        _log.Error($"✗ Skipping table {map.Source} - no valid column found");
-                    }
+                    continue;
                 }
-                
-                if (success && t != null)
+
+                if (t != null)
                 {
                     if (result.Columns.Count == 0) result = t.Clone();
                     foreach (DataRow r in t.Rows) result.ImportRow(r);
@@ -228,22 +274,6 @@ SELECT * FROM tree OPTION (MAXRECURSION 0)", new Dictionary<string, object> { ["
             return result;
         }
 
-        private async Task<List<string>> LoadPictureFileNames1(IEnumerable<string> catalogKeys)
-        {
-            var result = new List<string>();
-            foreach (var key in catalogKeys)
-            {
-                foreach (var table in new[]{"T_CAT_PICTURE_PROPERTY","T_CAT_PICTURE_PROPERTY_NEW"})
-                {
-                    var t = await _sql.QueryAsync($"SELECT PPICTUREKEY,PFILEEXTENSION FROM {table} WHERE PKEYCATALOG=@c", new Dictionary<string, object>{{"@c",key}});
-                    foreach (DataRow r in t.Rows)
-                    {
-                        string n=Convert.ToString(r["PPICTUREKEY"]), ext=Convert.ToString(r["PFILEEXTENSION"]); if(!string.IsNullOrWhiteSpace(n)) result.Add(string.IsNullOrWhiteSpace(ext)||n.EndsWith(ext,StringComparison.OrdinalIgnoreCase)?n:n+ext);
-                    }
-                }
-            }
-            return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        }
         private async Task<List<string>> LoadPictureFileNames(
     IEnumerable<string> catalogKeys)
         {
@@ -314,11 +344,19 @@ SELECT * FROM tree OPTION (MAXRECURSION 0)", new Dictionary<string, object> { ["
             public string Source, Target; 
             public FilterKind Filter; 
             public string CustomColumn; // For special cases
-            public TableMap(string s,string t,FilterKind f, string customCol = null){Source=s;Target=t;Filter=f;CustomColumn=customCol;} 
+            public HashSet<string> ExcludeColumns; // Columns to drop from the loaded DataTable
+            public TableMap(string s,string t,FilterKind f, string customCol = null, HashSet<string> exclude = null){Source=s;Target=t;Filter=f;CustomColumn=customCol;ExcludeColumns=exclude;} 
+        }
+        private static readonly HashSet<string> PartExcludedProps = BuildPartExcludedProps();
+        private static HashSet<string> BuildPartExcludedProps()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 11; i <= 110; i++) set.Add("PPROP" + i);
+            return set;
         }
         private static readonly TableMap[] TableMaps = {
             new TableMap("T_CAT_CATALOG","T_CAT_CATALOG",FilterKind.CatalogKey), new TableMap("T_CAT_FOLDER","T_CAT_FOLDER",FilterKind.Key), new TableMap("T_CAT_PAGE","T_CAT_PAGE",FilterKind.Key),
-            new TableMap("T_CAT_PART","T_CAT_PART",FilterKind.Key), new TableMap("T_CAT_TEXT","T_CAT_TEXT",FilterKind.Key), new TableMap("T_CAT_STATUS","T_CAT_STATUS",FilterKind.Key),
+            new TableMap("T_CAT_PART","T_CAT_PART",FilterKind.Key, null, PartExcludedProps), new TableMap("T_CAT_TEXT","T_CAT_TEXT",FilterKind.Key), new TableMap("T_CAT_STATUS","T_CAT_STATUS",FilterKind.Key),
             new TableMap("T_CAT_DOCUMENT_LABELS","T_CAT_DOCUMENT_LABELS",FilterKind.Catalog), new TableMap("T_CAT_PART_LABLES","T_CAT_PART_LABLES",FilterKind.Catalog),
             new TableMap("T_CAT_WINOBJECT","T_CAT_WINOBJECT",FilterKind.Key), new TableMap("T_CAT_MAKAT","T_CAT_MAKAT",FilterKind.ParentKey), new TableMap("T_CAT_VENDORS","T_CAT_VENDORS",FilterKind.ParentKey),
             new TableMap("T_CAT_LINK","T_CAT_LINK",FilterKind.Key), new TableMap("T_CAT_BIND_LINK","T_CAT_BIND_LINK",FilterKind.ParentKey, "PKEYLINK"), new TableMap("T_CAT_ARROW","T_CAT_ARROW",FilterKind.Key),

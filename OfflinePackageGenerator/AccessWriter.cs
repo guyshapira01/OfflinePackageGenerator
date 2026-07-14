@@ -20,6 +20,8 @@ namespace OfflinePackageGenerator
         private readonly OleDbConnection _con;
         private readonly FileLogger _log;
         private readonly ErrorReport _report;
+        private readonly Dictionary<string, Dictionary<string, OleDbType>> _schemaCache =
+            new Dictionary<string, Dictionary<string, OleDbType>>(StringComparer.OrdinalIgnoreCase);
 
         public int BatchSize { get; set; } = 500;
         /// <summary>Current catalog key, used only for error reporting context.</summary>
@@ -47,6 +49,7 @@ namespace OfflinePackageGenerator
         {
             var result = new InsertResult();
             if (data == null || data.Rows.Count == 0) return result;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
 
             var targetSchema = GetTargetColumnsWithTypes(tableName);
             var cols = data.Columns.Cast<DataColumn>()
@@ -79,6 +82,8 @@ namespace OfflinePackageGenerator
                 }
                 offset += take;
             }
+            sw.Stop();
+            result.ElapsedMs = sw.ElapsedMilliseconds;
             return result;
         }
 
@@ -245,6 +250,7 @@ namespace OfflinePackageGenerator
 
         private Dictionary<string, OleDbType> GetTargetColumnsWithTypes(string table)
         {
+            if (_schemaCache.TryGetValue(table, out var cached)) return cached;
             var result = new Dictionary<string, OleDbType>(StringComparer.OrdinalIgnoreCase);
             var schema = _con.GetOleDbSchemaTable(OleDbSchemaGuid.Columns, new object[] { null, null, table, null });
             foreach (DataRow row in schema.Rows)
@@ -253,6 +259,7 @@ namespace OfflinePackageGenerator
                 int dataType = Convert.ToInt32(row["DATA_TYPE"]);
                 result[columnName] = MapAccessTypeToOleDbType(dataType);
             }
+            _schemaCache[table] = result;
             return result;
         }
 
@@ -289,6 +296,7 @@ namespace OfflinePackageGenerator
         {
             public long Inserted;
             public long Skipped;
+            public long ElapsedMs;
         }
 
         private struct BatchOutcome

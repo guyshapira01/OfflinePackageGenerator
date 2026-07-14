@@ -3,3 +3,5 @@
 ################################################################################
 
 /OfflinePackageGenerator/bin/Debug/Logs
+/.vs
+/packages

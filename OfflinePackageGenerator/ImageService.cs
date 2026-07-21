@@ -72,7 +72,7 @@ namespace OfflinePackageGenerator
 
             if (File.Exists(_cfg.ResizerPath) && copied > 0)
             {
-                await ResizeImagesInFolderAsync(temp, images, 0.30);
+                await ResizeImagesInFolderAsync(temp, images, _cfg.Scale);
             }
             else
             {

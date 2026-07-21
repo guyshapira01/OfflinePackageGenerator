@@ -15,4 +15,10 @@ Global
 		{E0196B7D-5826-4E18-9BBF-9319A18A8618}.Release|x86.ActiveCfg = Release|x86
 		{E0196B7D-5826-4E18-9BBF-9319A18A8618}.Release|x86.Build.0 = Release|x86
 	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {7EEC8D5E-C72F-422B-AE88-F55563C8AEAB}
+	EndGlobalSection
 EndGlobal

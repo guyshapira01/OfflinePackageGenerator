@@ -1,51 +1,49 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace OfflinePackageGenerator
 {
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
+        private enum StatusIconKind
+        {
+            Info,
+            Warning,
+            Error,
+            Success
+        }
+
         private readonly CommandLine _command;
-        private readonly Label _status = new Label(); private readonly ProgressBar _progress = new ProgressBar(); private readonly ComboBox _addKey = new ComboBox(); private readonly Button _publish = new Button();
-        private readonly Label _catalogCount = new Label();
-        private readonly Label _progressPercent = new Label();
+
         public int ExitCode { get; private set; } = 1;
+
         public MainForm(CommandLine command)
         {
-            _command=command; Text="Offline Package Generator"; Width=620; Height=220; StartPosition=FormStartPosition.CenterScreen; Font=new Font("Segoe UI",10);
-            // Right-to-left layout for Hebrew UI
-            RightToLeft = RightToLeft.Yes;
-            RightToLeftLayout = true;
-            var keyLabel=new Label{Text="CD:",Left=20,Top=25,Width=120};
-            _addKey.SetBounds(145,20,300,28);
-            _addKey.RightToLeft = RightToLeft.Yes;
-            _addKey.DropDownStyle=ComboBoxStyle.DropDownList;
-            _addKey.DisplayMember="Name";
-            _addKey.ValueMember="Key";
-            _addKey.SelectedIndexChanged += async (s, e) => await UpdateCatalogCountAsync();
-            _publish.Text="הפקת Offline Package"; _publish.SetBounds(455,18,140,32); _publish.Click+=async(s,e)=>await RunAsync();
-            _status.SetBounds(20,70,575,30); _status.Text="מוכן"; _progress.SetBounds(20,110,520,25);
-            _progressPercent.SetBounds(545,110,50,25); _progressPercent.Text = string.Empty; _progressPercent.TextAlign = ContentAlignment.MiddleCenter; _progressPercent.AutoSize = false;
-            _catalogCount.SetBounds(455,55,140,28); _catalogCount.Text = string.Empty;
-            Controls.AddRange(new Control[]{keyLabel,_addKey,_publish,_status,_progress,_progressPercent});
-            Controls.Add(_catalogCount);
+            _command = command;
+            InitializeComponent();
+            ApplyRuntimeVisuals();
+
+            AcceptButton = _publish;
+            _addKey.SelectedIndexChanged += async (s, e) => await UpdateCatalogCountAsync().ConfigureAwait(true);
+            _publish.Click += async (s, e) => await RunAsync().ConfigureAwait(true);
+
             Shown += async (s, e) =>
             {
                 if (_command.AddKeyProvided)
                 {
-                    // Preselect and run immediately when a specific key was requested from the command line.
                     _addKey.Items.Add(new SqlRepository.CdListItem { Key = _command.AddKey, Name = _command.AddKey });
                     _addKey.SelectedIndex = 0;
-                    await UpdateCatalogCountAsync();
-                    await RunAsync();
+                    await UpdateCatalogCountAsync().ConfigureAwait(true);
+                    await RunAsync().ConfigureAwait(true);
                 }
                 else
                 {
-                    await LoadCdListAsync();
+                    await LoadCdListAsync().ConfigureAwait(true);
                 }
             };
         }
@@ -54,19 +52,30 @@ namespace OfflinePackageGenerator
         {
             try
             {
-                _status.Text = "טוען רשימת CD...";
+                SetStatus("טוען רשימת CD...", StatusIconKind.Info);
                 var cfg = AppConfiguration.Load(_command.IniPath);
                 var sql = new SqlRepository(cfg.SqlConnectionString);
-                var list = await sql.LoadCdListAsync();
+                var list = await sql.LoadCdListAsync().ConfigureAwait(true);
+
                 _addKey.Items.Clear();
-                foreach (var item in list) _addKey.Items.Add(item);
-                if (_addKey.Items.Count > 0) _addKey.SelectedIndex = 0;
-                await UpdateCatalogCountAsync();
-                _status.Text = $"נטענו {list.Count} רשומות CD.";
+                foreach (var item in list)
+                {
+                    _addKey.Items.Add(item);
+                }
+
+                if (_addKey.Items.Count > 0)
+                {
+                    _addKey.SelectedIndex = 0;
+                }
+
+                await UpdateCatalogCountAsync().ConfigureAwait(true);
+                SetStatus($"נטענו {list.Count} רשומות CD.", StatusIconKind.Success);
+                _footerStatus.Text = "הרשימה נטענה בהצלחה";
             }
             catch (Exception ex)
             {
-                _status.Text = "שגיאה בטעינת רשימת CD.";
+                SetStatus("שגיאה בטעינת רשימת CD.", StatusIconKind.Error);
+                _footerStatus.Text = "שגיאה בטעינת הנתונים";
                 MessageBox.Show(ex.Message, "שגיאה", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -84,18 +93,18 @@ namespace OfflinePackageGenerator
                 var addKey = GetSelectedAddKey();
                 if (string.IsNullOrWhiteSpace(addKey))
                 {
-                    _catalogCount.Text = string.Empty;
+                    _catalogCount.Text = "-";
                     return;
                 }
+
                 var cfg = AppConfiguration.Load(_command.IniPath);
                 var sql = new SqlRepository(cfg.SqlConnectionString);
-                var count = await sql.GetCatalogCountForCdAsync(addKey);
-                _catalogCount.Text = $"{count} קטלוגים ב CD";
+                var count = await sql.GetCatalogCountForCdAsync(addKey).ConfigureAwait(true);
+                _catalogCount.Text = count.ToString();
             }
             catch (Exception ex)
             {
-                _catalogCount.Text = string.Empty;
-                // Do not interrupt the user for non-fatal UI update failures.
+                _catalogCount.Text = "-";
                 Debug.WriteLine("Failed to update catalog count: " + ex.Message);
             }
         }
@@ -103,20 +112,35 @@ namespace OfflinePackageGenerator
         private async Task RunAsync()
         {
             var addKey = GetSelectedAddKey();
-            if(string.IsNullOrWhiteSpace(addKey)){MessageBox.Show("יש לבחור CD.");return;}
-            _publish.Enabled=false;
+            if (string.IsNullOrWhiteSpace(addKey))
+            {
+                MessageBox.Show("יש לבחור CD.", "שגיאה", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            _publish.Enabled = false;
+            _publish.Text = "מפיק חבילה...";
+            _publish.Image = IconFactory.CreateStatusIcon(28, Color.FromArgb(255, 255, 255), "…");
+            SetProgress(0, "מתחיל הפקה...", StatusIconKind.Info);
+
             try
             {
-                using(var log=new FileLogger(addKey))
+                using (var log = new FileLogger(addKey))
                 {
                     var report = new ErrorReport(addKey, log.LogPath);
-                    var cfg=AppConfiguration.Load(_command.IniPath); var pub=new PackagePublisher(cfg,log,report);
-                    var progress=new Progress<PublishProgress>(x=>{var p=Math.Max(0,Math.Min(100,x.Percent));_progress.Value=p;_progressPercent.Text=p+"%";_status.Text=x.Message;});
+                    var cfg = AppConfiguration.Load(_command.IniPath);
+                    var pub = new PackagePublisher(cfg, log, report);
+                    var progress = new Progress<PublishProgress>(x =>
+                    {
+                        var p = Math.Max(0, Math.Min(100, x.Percent));
+                        SetProgress(p, x.Message, StatusIconKind.Info);
+                    });
+
                     PublishResult result = null;
                     try
                     {
-                        result = await pub.PublishAsync(addKey, progress);
-                        ExitCode = (result.FailedCatalogs == 0 && !report.HasFatal && report.RowErrorCount == 0) ? 0 : 2; // 0=clean, 2=completed with warnings/failures
+                        result = await pub.PublishAsync(addKey, progress).ConfigureAwait(true);
+                        ExitCode = (result.FailedCatalogs == 0 && !report.HasFatal && report.RowErrorCount == 0) ? 0 : 2;
                     }
                     catch (Exception exRun)
                     {
@@ -144,19 +168,78 @@ namespace OfflinePackageGenerator
                         catch (Exception exOpen) { log.Warn("Could not open HTML report: " + exOpen.Message); }
                     }
 
-                    Process.Start(new ProcessStartInfo("explorer.exe", "\""+result.OutputDirectory+"\"") { UseShellExecute=true });
-                    // Auto-close only when the user invoked with an --add-key argument and asked for it.
-                    if(_command.AutoClose && _command.AddKeyProvided) Close();
+                    if (result != null && !string.IsNullOrWhiteSpace(result.OutputDirectory))
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + result.OutputDirectory + "\"") { UseShellExecute = true });
+                    }
+
+                    if (_command.AutoClose && _command.AddKeyProvided)
+                    {
+                        Close();
+                    }
                 }
             }
-            catch(Exception ex){ExitCode=1;MessageBox.Show(ex.Message,"שגיאה בהפקה",MessageBoxButtons.OK,MessageBoxIcon.Error);}
-            finally{_publish.Enabled=true;}
+            catch (Exception ex)
+            {
+                ExitCode = 1;
+                SetStatus("שגיאה בהפקה.", StatusIconKind.Error);
+                MessageBox.Show(ex.Message, "שגיאה בהפקה", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _publish.Enabled = true;
+                _publish.Text = "הפקת Offline Package";
+                _publish.Image = IconFactory.CreatePackageIcon(30);
+            }
+        }
+
+        private void SetStatus(string message, StatusIconKind kind)
+        {
+            _status.Text = message;
+            _footerStatus.Text = message;
+            _statusIcon.Image = GetStatusIcon(kind);
+        }
+
+        private void SetProgress(int percent, string message, StatusIconKind kind)
+        {
+            _progress.Value = percent;
+            _progressPercent.Text = percent + "%";
+            SetStatus(message, kind);
+        }
+
+        private static Bitmap GetStatusIcon(StatusIconKind kind)
+        {
+            switch (kind)
+            {
+                case StatusIconKind.Warning:
+                    return IconFactory.CreateStatusIcon(30, Color.FromArgb(229, 151, 32), "!");
+                case StatusIconKind.Error:
+                    return IconFactory.CreateStatusIcon(30, Color.FromArgb(206, 62, 62), "×");
+                case StatusIconKind.Success:
+                    return IconFactory.CreateStatusIcon(30, Color.FromArgb(48, 157, 92), "✓");
+                default:
+                    return IconFactory.CreateStatusIcon(30, Color.FromArgb(34, 120, 190), "i");
+            }
+        }
+
+
+        private void ApplyRuntimeVisuals()
+        {
+            _publish.MouseEnter += (s, e) =>
+            {
+                if (_publish.Enabled) _publish.BackColor = Color.FromArgb(18, 91, 159);
+            };
+            _publish.MouseLeave += (s, e) =>
+            {
+                if (_publish.Enabled) _publish.BackColor = Color.FromArgb(21, 105, 183);
+            };
         }
 
         private static string BuildSummary(PublishResult result, ErrorReport report)
         {
             if (result == null) return "ההפקה נכשלה. ראה את קובץ הלוג.";
-            var sb = new System.Text.StringBuilder();
+
+            var sb = new StringBuilder();
             sb.AppendLine(result.FailedCatalogs == 0 ? "ההפקה הסתיימה בהצלחה." : $"ההפקה הסתיימה עם {result.FailedCatalogs} קטלוגים שנכשלו.");
             sb.AppendLine();
             sb.AppendLine($"תיקייה: {result.OutputDirectory}");

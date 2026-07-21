@@ -14,6 +14,7 @@ namespace OfflinePackageGenerator
         public string PictureSourcePath { get; private set; }
         public string TextImagesSourcePath { get; private set; }
         public string AccessProvider { get; private set; }
+        public double Scale { get; private set; }
 
         public static AppConfiguration Load(string iniPath)
         {
@@ -24,6 +25,8 @@ namespace OfflinePackageGenerator
             string resizer = ini.Get("CD", "ExternalResizer", ini.Get("CD", "RESIZERPATH", "LWResizePics.exe"));
             string pics = ini.Get("CD", "PictureSourcePath", Path.Combine(root, "Catalog"));
             string texts = ini.Get("CD", "TextImagesSourcePath", Path.Combine(root, "images", "catalog"));
+            string scaleStr = ini.Get("CD", "SCALE", "0.3");
+            double scale = double.TryParse(scaleStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsedScale) ? parsedScale : 0.3;
             var c = new AppConfiguration
             {
                 IniPath = iniPath,
@@ -34,7 +37,8 @@ namespace OfflinePackageGenerator
                 ResizerPath = MakeAbsolute(root, resizer),
                 PictureSourcePath = MakeAbsolute(root, pics),
                 TextImagesSourcePath = MakeAbsolute(root, texts),
-                AccessProvider = ini.Get("CD", "AccessProvider", "Microsoft.ACE.OLEDB.12.0")
+                AccessProvider = ini.Get("CD", "AccessProvider", "Microsoft.ACE.OLEDB.12.0"),
+                Scale = scale
             };
             if (string.IsNullOrWhiteSpace(c.SqlConnectionString)) throw new InvalidOperationException("[DATABASE] SQLSERVER_CS is missing in Linkware.ini.");
             if (string.IsNullOrWhiteSpace(c.CdPath)) throw new InvalidOperationException("[CD] CDPATH is missing in Linkware.ini.");

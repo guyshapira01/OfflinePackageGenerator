@@ -68,6 +68,10 @@
     <Compile Include="AccessWriter.cs" />
     <Compile Include="ErrorReport.cs" />
     <Compile Include="HtmlReportWriter.cs" />
+    <Compile Include="IconFactory.cs" />
+    <Compile Include="MainForm.Designer.cs">
+      <DependentUpon>MainForm.cs</DependentUpon>
+    </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="MainForm.cs">
       <SubType>Form</SubType>
@@ -76,15 +80,30 @@
     <Compile Include="IniFile.cs" />
     <Compile Include="AppConfiguration.cs" />
     <Compile Include="FileLogger.cs" />
+    <Compile Include="Properties\Resources.Designer.cs">
+      <AutoGen>True</AutoGen>
+      <DesignTime>True</DesignTime>
+      <DependentUpon>Resources.resx</DependentUpon>
+    </Compile>
     <Compile Include="SqlRepository.cs" />
     <Compile Include="PackagePublisher.cs" />
     <Compile Include="ImageService.cs" />
     <Compile Include="TextImageService.cs" />
     <Compile Include="CommandLine.cs" />
+    <Compile Include="UiIcons.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
     <None Include="packages.config" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Properties\Resources.resx">
+      <Generator>ResXFileCodeGenerator</Generator>
+      <LastGenOutput>Resources.Designer.cs</LastGenOutput>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\publish-preview.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

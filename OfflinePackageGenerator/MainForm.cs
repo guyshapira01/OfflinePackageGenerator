@@ -28,6 +28,16 @@ namespace OfflinePackageGenerator
             InitializeComponent();
             ApplyRuntimeVisuals();
 
+            // Load source CD list into second combo box when available
+            _sourceAddKey.SelectedIndexChanged += async (s, e) => await UpdateSourceCatalogCountAsync().ConfigureAwait(true);
+            // Toggle source combo enabled when full publish checkbox changes
+            _fullPublish.CheckedChanged += (s, e) =>
+            {
+                _sourceAddKey.Enabled = !_fullPublish.Checked;
+                // also disable the label so UI clearly indicates it's inactive
+                try { cdSourceLabel.Enabled = !_fullPublish.Checked; } catch { }
+            };
+
             AcceptButton = _publish;
             _addKey.SelectedIndexChanged += async (s, e) => await UpdateCatalogCountAsync().ConfigureAwait(true);
             _publish.Click += async (s, e) => await RunAsync().ConfigureAwait(true);
@@ -44,6 +54,12 @@ namespace OfflinePackageGenerator
                 else
                 {
                     await LoadCdListAsync().ConfigureAwait(true);
+                    // copy items also into source combo so user can pick a source CD
+                    _sourceAddKey.Items.Clear();
+                    foreach (var it in _addKey.Items) _sourceAddKey.Items.Add(it);
+                    if (_sourceAddKey.Items.Count > 0) _sourceAddKey.SelectedIndex = 0;
+                    // by default full publish checked
+                    _fullPublish.Checked = true;
                 }
             };
         }
@@ -88,6 +104,12 @@ namespace OfflinePackageGenerator
             return selected?.Key;
         }
 
+        private string GetSelectedSourceAddKey()
+        {
+            var selected = _sourceAddKey.SelectedItem as SqlRepository.CdListItem;
+            return selected?.Key;
+        }
+
         private async Task UpdateCatalogCountAsync()
         {
             try
@@ -98,7 +120,6 @@ namespace OfflinePackageGenerator
                     _catalogCount.Text = "-";
                     return;
                 }
-
                 var cfg = AppConfiguration.Load(_command.IniPath);
                 var sql = new SqlRepository(cfg.SqlConnectionString);
                 var count = await sql.GetCatalogCountForCdAsync(addKey).ConfigureAwait(true);
@@ -111,6 +132,20 @@ namespace OfflinePackageGenerator
             }
         }
 
+        private async Task UpdateSourceCatalogCountAsync()
+        {
+            try
+            {
+                var addKey = GetSelectedSourceAddKey();
+                // no UI element currently shows source count; harmless no-op
+                await Task.CompletedTask;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("Failed to update source catalog count: " + ex.Message);
+            }
+        }
+
         private async Task RunAsync()
         {
             var addKey = GetSelectedAddKey();
@@ -119,6 +154,8 @@ namespace OfflinePackageGenerator
                 MessageBox.Show("יש לבחור CD.", "שגיאה", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+
+            var fullPublish = _fullPublish.Checked;
 
             _publish.Enabled = false;
             _publish.Text = "מפיק חבילה...";
@@ -141,7 +178,11 @@ namespace OfflinePackageGenerator
                     PublishResult result = null;
                     try
                     {
-                        result = await pub.PublishAsync(addKey, progress).ConfigureAwait(true);
+                        var sourceKey = GetSelectedSourceAddKey();
+                        if (fullPublish)
+                            result = await pub.PublishAsync(addKey, progress, null).ConfigureAwait(true);
+                        else
+                            result = await pub.PublishAsync(addKey, progress, sourceKey).ConfigureAwait(true);
                         ExitCode = (result.FailedCatalogs == 0 && !report.HasFatal && report.RowErrorCount == 0) ? 0 : 2;
                     }
                     catch (Exception exRun)
@@ -185,7 +226,14 @@ namespace OfflinePackageGenerator
             {
                 ExitCode = 1;
                 SetStatus("שגיאה בהפקה.", StatusIconKind.Error);
-                MessageBox.Show(ex.Message, "שגיאה בהפקה", MessageBoxButtons.OK, MessageBoxIcon.Error);
+               // MessageBox.Show(ex.Message, "שגיאה בהפקה", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(
+                    ex.Message,
+                    "שגיאה בהפקה",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information,
+                    MessageBoxDefaultButton.Button1,
+                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
             }
             finally
             {

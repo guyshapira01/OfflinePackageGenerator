@@ -70,7 +70,7 @@ namespace OfflinePackageGenerator
                 System.Threading.Interlocked.Add(ref _report.ImagesMissing, missing);
             }
 
-            if (File.Exists(_cfg.ResizerPath) && copied > 0)
+            if ( copied > 0)
             {
                 await ResizeImagesInFolderAsync(temp, images, _cfg.Scale);
             }

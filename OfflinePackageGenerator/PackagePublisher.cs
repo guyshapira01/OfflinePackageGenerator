@@ -1,4 +1,5 @@
 using System;
+using System.Data.OleDb;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
@@ -12,52 +13,126 @@ namespace OfflinePackageGenerator
         private readonly AppConfiguration _cfg; private readonly SqlRepository _sql; private readonly FileLogger _log; private readonly ErrorReport _report;
         public PackagePublisher(AppConfiguration cfg, FileLogger log, ErrorReport report = null) { _cfg = cfg; _sql = new SqlRepository(cfg.SqlConnectionString); _log = log; _report = report; }
 
-        public async Task<PublishResult> PublishAsync(string addKey, IProgress<PublishProgress> progress)
+        // addKey: target CD to produce. Optional sourceAddKey can be provided in cfg (see MainForm) via environment.
+        public async Task<PublishResult> PublishAsync(string addKey, IProgress<PublishProgress> progress, string sourceAddKey = null)
         {
             Report(progress, 2, "טוען נתוני CD וקטלוגים מ-SQL Server...");
             var cd = await _sql.LoadCdAsync(addKey); _log.Info($"CD {cd.Name}; catalogs={cd.Catalogs.Count}");
+            CdDefinition sourceCd = null;
+            if (!string.IsNullOrWhiteSpace(sourceAddKey))
+            {
+                sourceCd = await _sql.LoadCdAsync(sourceAddKey);
+                _log.Info($"Source CD {sourceCd.Name}; catalogs={sourceCd.Catalogs.Count}");
+            }
+
+            // If a source CD was provided for partial publish, validate that every catalog
+            // in the target CD exists in the source CD. If not, abort with a clear error.
+            if (sourceCd != null)
+            {
+                var sourceKeys = new HashSet<string>(sourceCd.Catalogs.Select(c => c.Key), StringComparer.OrdinalIgnoreCase);
+                var missing = cd.Catalogs.Where(c => !sourceKeys.Contains(c.Key)).ToList();
+                if (missing.Count > 0)
+                {
+                    // Simple, non-scary message and abort so user can pick a correct source and try again
+                    var msg = "CD מקור לא תואם ליעד. בחר CD מקור התואם לקטלוגים שביעד ונסה שוב.";
+                    _log.Warn(msg);
+                    throw new InvalidOperationException(msg);
+                }
+            }
             if (_report != null) _report.CdName = cd.Name;
             string output = Path.Combine(_cfg.CdPath, SafeDirectoryName(cd.Name));
             Directory.CreateDirectory(output);
             if (!File.Exists(_cfg.EmptyMdbPath)) throw new FileNotFoundException("EmptyExport.mdb template was not found. Set [CD] OFFLINE_MDB in Linkware.ini.", _cfg.EmptyMdbPath);
-            string mainMdb = Path.Combine(output, "OfflineCatalogs.mdb"); File.Copy(_cfg.EmptyMdbPath, mainMdb, true);
+
+            // If a source CD is provided, copy its main OfflineCatalogs.mdb into the target output
+            bool mergeIntoMain = string.IsNullOrWhiteSpace(sourceCd?.Key);
+            string mainMdb = Path.Combine(output, "OfflineCatalogs.mdb");
+            if (!mergeIntoMain)
+            {
+                // Always reconstruct a full main MDB from the source CD catalogs
+                var sourceDir = Path.Combine(_cfg.CdPath, SafeDirectoryName(sourceCd.Name));
+                File.Copy(_cfg.EmptyMdbPath, mainMdb, true);
+                using (var mainBuilder = new AccessWriter(mainMdb, _cfg.AccessProvider, _log, _report))
+                {
+                    await mainBuilder.OpenAsync();
+                    await mainBuilder.ExecuteAsync("DELETE FROM T_CAT_NODES_TMP"); await mainBuilder.ExecuteAsync("DELETE FROM T_CAT_CATALOG_PKEYS_TMP");
+                    await InsertCdRows(mainBuilder, sourceCd);
+
+                    var tempDir = Path.Combine(Path.GetTempPath(), "OfflinePackageGenerator", SafeDirectoryName(sourceCd.Name));
+                    if (!Directory.Exists(tempDir)) Directory.CreateDirectory(tempDir);
+                    int idx = 0;
+                    foreach (var catalog in sourceCd.Catalogs)
+                    {
+                        idx++;
+                        string perPath = Path.Combine(tempDir, catalog.Key + ".mdb");
+                        if (File.Exists(perPath)) File.Delete(perPath);
+                        File.Copy(_cfg.EmptyMdbPath, perPath, true);
+                        using (var single = new AccessWriter(perPath, _cfg.AccessProvider, _log, _report))
+                        {
+                            await single.OpenAsync();
+                            single.CurrentCatalogKey = catalog.Key;
+                            await ExportCatalogAsync(catalog, idx, single);
+                        }
+
+                        string quotedPerPath = perPath.Replace("'", "''");
+                        foreach (var map in TableMaps)
+                        {
+                            try { await mainBuilder.ExecuteAsync($"INSERT INTO [{map.Target}] SELECT * FROM [{map.Target}] IN '{quotedPerPath}'"); }
+                            catch (Exception ex) { _log.Warn($"Merge into reconstructed main failed for [{map.Target}] from {perPath}: {ex.Message}"); }
+                        }
+                        try { await mainBuilder.ExecuteAsync($"INSERT INTO T_CAT_NODES_TMP SELECT * FROM T_CAT_NODES_TMP IN '{quotedPerPath}'"); }
+                        catch (Exception ex) { _log.Warn($"Merge T_CAT_NODES_TMP failed from {perPath}: {ex.Message}"); }
+                        try { await mainBuilder.ExecuteAsync($"INSERT INTO T_CAT_CATALOG_PKEYS_TMP SELECT * FROM T_CAT_CATALOG_PKEYS_TMP IN '{quotedPerPath}'"); }
+                        catch (Exception ex) { _log.Warn($"Merge T_CAT_CATALOG_PKEYS_TMP failed from {perPath}: {ex.Message}"); }
+                    }
+
+                    await mainBuilder.ExecuteAsync("INSERT INTO T_CAT_NODES (PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20) SELECT DISTINCT PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20 FROM T_CAT_NODES_TMP");
+                    await mainBuilder.ExecuteAsync("INSERT INTO T_CAT_CATALOG_PKEYS SELECT DISTINCT * FROM T_CAT_CATALOG_PKEYS_TMP");
+                }
+                _log.Info($"Reconstructed main mdb from source CD catalogs for {sourceCd.Name}");
+            }
 
             Report(progress, 10, "יוצר מסד OfflineCatalogs.mdb...");
             int failedCatalogs = 0;
-            using (var main = new AccessWriter(mainMdb, _cfg.AccessProvider, _log, _report))
+
+            const int MaxParallelCatalogs = 20;
+            var catalogGate = new System.Threading.SemaphoreSlim(MaxParallelCatalogs, MaxParallelCatalogs);
+            var mergeGate = new System.Threading.SemaphoreSlim(1, 1);
+            int completed = 0;
+            int totalCats = cd.Catalogs.Count;
+
+            AccessWriter main = null;
+            if (mergeIntoMain)
             {
+                // create main from empty template and prepare for merging
+                File.Copy(_cfg.EmptyMdbPath, mainMdb, true);
+                main = new AccessWriter(mainMdb, _cfg.AccessProvider, _log, _report);
                 await main.OpenAsync();
                 await main.ExecuteAsync("DELETE FROM T_CAT_NODES_TMP"); await main.ExecuteAsync("DELETE FROM T_CAT_CATALOG_PKEYS_TMP");
                 await InsertCdRows(main, cd);
+            }
 
-                // Process catalogs in parallel (bounded). Each catalog builds its own per-catalog
-                // mdb independently; the merge into the master mdb is serialized because only one
-                // writer is attached to it.
-                const int MaxParallelCatalogs = 20;
-                var catalogGate = new System.Threading.SemaphoreSlim(MaxParallelCatalogs, MaxParallelCatalogs);
-                var mergeGate = new System.Threading.SemaphoreSlim(1, 1);
-                int completed = 0;
-                int totalCats = cd.Catalogs.Count;
-
-                var catalogTasks = cd.Catalogs.Select((catalog, i) => Task.Run(async () =>
+            var catalogTasks = cd.Catalogs.Select((catalog, i) => Task.Run(async () =>
+            {
+                int index = i + 1;
+                await catalogGate.WaitAsync().ConfigureAwait(false);
+                try
                 {
-                    int index = i + 1;
-                    await catalogGate.WaitAsync().ConfigureAwait(false);
+                    var catStats = _report?.GetCatalogStats(catalog.Key);
+                    var startedAt = DateTime.Now;
+                    string perPath = Path.Combine(output, catalog.Key + ".mdb");
                     try
                     {
-                        var catStats = _report?.GetCatalogStats(catalog.Key);
-                        var startedAt = DateTime.Now;
-                        string perPath = Path.Combine(output, catalog.Key + ".mdb");
-                        try
+                        File.Copy(_cfg.EmptyMdbPath, perPath, true);
+                        using (var single = new AccessWriter(perPath, _cfg.AccessProvider, _log, _report))
                         {
-                            File.Copy(_cfg.EmptyMdbPath, perPath, true);
-                            using (var single = new AccessWriter(perPath, _cfg.AccessProvider, _log, _report))
-                            {
-                                await single.OpenAsync();
-                                single.CurrentCatalogKey = catalog.Key;
-                                await ExportCatalogAsync(catalog, index, single);
-                            }
+                            await single.OpenAsync();
+                            single.CurrentCatalogKey = catalog.Key;
+                            await ExportCatalogAsync(catalog, index, single);
+                        }
 
+                        if (mergeIntoMain)
+                        {
                             // Merge per-catalog mdb into the master mdb. Only one merge at a time
                             // because the master AccessWriter/OleDbConnection is not thread-safe.
                             await mergeGate.WaitAsync().ConfigureAwait(false);
@@ -84,36 +159,41 @@ namespace OfflinePackageGenerator
                                 catch (Exception ex) { _log.Warn($"Merge T_CAT_CATALOG_PKEYS_TMP failed from {perPath}: {ex.Message}"); }
                             }
                             finally { mergeGate.Release(); }
+                        }
 
-                            if (catStats != null) { catStats.Status = "Succeeded"; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
-                            int done = System.Threading.Interlocked.Increment(ref completed);
-                            // Compute overall percent for catalog processing and include it in the message
-                            int percentForCatalogs = 10 + done * 55 / Math.Max(1, totalCats);
-                            if (percentForCatalogs > 100) percentForCatalogs = 100;
-                            Report(progress, percentForCatalogs, $"מייצא קטלוג {done}/{totalCats}: {catalog.HebrewDescription}");
-                            _log.Info($"Catalog {catalog.Key} exported in {(DateTime.Now - startedAt).TotalSeconds:F1}s (sqlMs={catStats?.SqlMs ?? 0}, accessMs={catStats?.AccessMs ?? 0})");
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Threading.Interlocked.Increment(ref failedCatalogs);
-                            if (catStats != null) { catStats.Status = "Failed"; catStats.Error = ex.Message; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
-                            _log.Error($"Catalog {catalog.Key} FAILED: {ex}");
-                            _report?.AddFatal($"Catalog {catalog.Key} failed: {ex.Message}");
-                            // Continue with next catalog – one failure must not abort the whole CD.
-                        }
+                        if (catStats != null) { catStats.Status = "Succeeded"; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
+                        int done = System.Threading.Interlocked.Increment(ref completed);
+                        // Compute overall percent for catalog processing and include it in the message
+                        int percentForCatalogs = 10 + done * 55 / Math.Max(1, totalCats);
+                        if (percentForCatalogs > 100) percentForCatalogs = 100;
+                        Report(progress, percentForCatalogs, $"מייצא קטלוג {done}/{totalCats}: {catalog.HebrewDescription}");
+                        _log.Info($"Catalog {catalog.Key} exported in {(DateTime.Now - startedAt).TotalSeconds:F1}s (sqlMs={catStats?.SqlMs ?? 0}, accessMs={catStats?.AccessMs ?? 0})");
                     }
-                    finally { catalogGate.Release(); }
-                })).ToArray();
+                    catch (Exception ex)
+                    {
+                        System.Threading.Interlocked.Increment(ref failedCatalogs);
+                        if (catStats != null) { catStats.Status = "Failed"; catStats.Error = ex.Message; catStats.DurationSeconds = (DateTime.Now - startedAt).TotalSeconds; }
+                        _log.Error($"Catalog {catalog.Key} FAILED: {ex}");
+                        _report?.AddFatal($"Catalog {catalog.Key} failed: {ex.Message}");
+                        // Continue with next catalog – one failure must not abort the whole CD.
+                    }
+                }
+                finally { catalogGate.Release(); }
+            })).ToArray();
 
-                await Task.WhenAll(catalogTasks);
+            await Task.WhenAll(catalogTasks);
+            if (mergeIntoMain && main != null)
+            {
                 await main.ExecuteAsync("INSERT INTO T_CAT_NODES (PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20) SELECT DISTINCT PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20 FROM T_CAT_NODES_TMP");
                 await main.ExecuteAsync("INSERT INTO T_CAT_CATALOG_PKEYS SELECT DISTINCT * FROM T_CAT_CATALOG_PKEYS_TMP");
+                main.Dispose();
             }
 
             Report(progress, 72, "מאתר ומעתיק תמונות...");
             int imageCount = 0;
             try
             {
+                // If a source CD is supplied, we only copy pictures for the target cd's catalogs
                 var pictures = await LoadPictureFileNames(cd.Catalogs.Select(c => c.Key));
                 var imageService = new ImageService(_cfg, _log, _report); imageService.CopyResizerTool(output);
                 imageCount = await imageService.CopyAndResizeAsync(pictures, output);
@@ -367,5 +447,27 @@ SELECT * FROM tree OPTION (MAXRECURSION 0)", new Dictionary<string, object> { ["
         private static string Q(string value) => (value ?? "").Replace("'", "''");
         private static string SafeDirectoryName(string value) { foreach (var c in Path.GetInvalidFileNameChars()) value=value.Replace(c,'_'); return value; }
         private static void Report(IProgress<PublishProgress> p,int percent,string message){ p?.Report(new PublishProgress{Percent=percent,Message=message}); }
+
+        private int CountRowsInAccess(string mdbPath, string table)
+        {
+            try
+            {
+                var connStr = $"Provider={_cfg.AccessProvider};Data Source={mdbPath};Persist Security Info=False;";
+                using (var con = new OleDbConnection(connStr))
+                using (var cmd = con.CreateCommand())
+                {
+                    con.Open();
+                    cmd.CommandText = $"SELECT COUNT(*) FROM {table}";
+                    var obj = cmd.ExecuteScalar();
+                    if (obj == null || obj == DBNull.Value) return 0;
+                    return Convert.ToInt32(obj);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn($"CountRowsInAccess failed for {mdbPath}.{table}: {ex.Message}");
+                return 0;
+            }
+        }
     }
 }

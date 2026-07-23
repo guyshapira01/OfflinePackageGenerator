@@ -69,7 +69,9 @@ namespace OfflinePackageGenerator
                 }
 
                 await UpdateCatalogCountAsync().ConfigureAwait(true);
-                SetStatus($"נטענו {list.Count} רשומות CD.", StatusIconKind.Success);
+                // SetStatus($"נטענו {list.Count} תקליטורים שזמינים להפקה", StatusIconKind.Success);
+                SetStatus($"", StatusIconKind.Info);
+                
                 _footerStatus.Text = "הרשימה נטענה בהצלחה";
             }
             catch (Exception ex)
@@ -197,7 +199,7 @@ namespace OfflinePackageGenerator
         {
             _status.Text = message;
             _footerStatus.Text = message;
-            _statusIcon.Image = GetStatusIcon(kind);
+            //_statusIcon.Image = GetStatusIcon(kind);
         }
 
         private void SetProgress(int percent, string message, StatusIconKind kind)

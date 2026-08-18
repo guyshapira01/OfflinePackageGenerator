@@ -112,7 +112,7 @@ namespace OfflinePackageGenerator
             this._addKey.Location = new System.Drawing.Point(22, 86);
             this._addKey.Name = "_addKey";
             this._addKey.RightToLeft = System.Windows.Forms.RightToLeft.Yes;
-            this._addKey.Size = new System.Drawing.Size(662, 25);
+            this._addKey.Size = new System.Drawing.Size(750, 31);
             this._addKey.TabIndex = 2;
             this._addKey.ValueMember = "Key";
             // 
@@ -125,7 +125,7 @@ namespace OfflinePackageGenerator
             this._sourceAddKey.Location = new System.Drawing.Point(22, 50);
             this._sourceAddKey.Name = "_sourceAddKey";
             this._sourceAddKey.RightToLeft = System.Windows.Forms.RightToLeft.Yes;
-            this._sourceAddKey.Size = new System.Drawing.Size(662, 25);
+            this._sourceAddKey.Size = new System.Drawing.Size(750, 31);
             this._sourceAddKey.TabIndex = 3;
             this._sourceAddKey.ValueMember = "Key";
             // 
@@ -152,11 +152,12 @@ namespace OfflinePackageGenerator
             // 
             // _catalogCount
             // 
+            this._catalogCount.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this._catalogCount.Font = new System.Drawing.Font("Segoe UI", 10F, System.Drawing.FontStyle.Bold);
             this._catalogCount.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(20)))), ((int)(((byte)(103)))), ((int)(((byte)(181)))));
-            this._catalogCount.Location = new System.Drawing.Point(620, 85);
+            this._catalogCount.Location = new System.Drawing.Point(398, 21);
             this._catalogCount.Name = "_catalogCount";
-            this._catalogCount.Size = new System.Drawing.Size(64, 22);
+            this._catalogCount.Size = new System.Drawing.Size(53, 22);
             this._catalogCount.TabIndex = 4;
             this._catalogCount.Text = "-";
             this._catalogCount.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
@@ -196,11 +197,12 @@ namespace OfflinePackageGenerator
             // _statusStrip
             // 
             this._statusStrip.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(232)))), ((int)(((byte)(237)))), ((int)(((byte)(244)))));
+            this._statusStrip.ImageScalingSize = new System.Drawing.Size(20, 20);
             this._statusStrip.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this._footerStatus});
-            this._statusStrip.Location = new System.Drawing.Point(0, 549);
+            this._statusStrip.Location = new System.Drawing.Point(0, 545);
             this._statusStrip.Name = "_statusStrip";
-            this._statusStrip.Size = new System.Drawing.Size(953, 22);
+            this._statusStrip.Size = new System.Drawing.Size(953, 26);
             this._statusStrip.SizingGrip = false;
             this._statusStrip.TabIndex = 2;
             // 
@@ -208,7 +210,7 @@ namespace OfflinePackageGenerator
             // 
             this._footerStatus.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(76)))), ((int)(((byte)(87)))), ((int)(((byte)(101)))));
             this._footerStatus.Name = "_footerStatus";
-            this._footerStatus.Size = new System.Drawing.Size(938, 17);
+            this._footerStatus.Size = new System.Drawing.Size(938, 20);
             this._footerStatus.Spring = true;
             this._footerStatus.Text = "המערכת מוכנה לעבודה";
             this._footerStatus.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
@@ -262,7 +264,7 @@ namespace OfflinePackageGenerator
             this.contentPanel.Location = new System.Drawing.Point(0, 112);
             this.contentPanel.Name = "contentPanel";
             this.contentPanel.Padding = new System.Windows.Forms.Padding(24, 20, 24, 18);
-            this.contentPanel.Size = new System.Drawing.Size(953, 437);
+            this.contentPanel.Size = new System.Drawing.Size(953, 433);
             this.contentPanel.TabIndex = 0;
             // 
             // progressCard
@@ -403,7 +405,7 @@ namespace OfflinePackageGenerator
             this._fullPublish.CheckState = System.Windows.Forms.CheckState.Checked;
             this._fullPublish.Location = new System.Drawing.Point(581, 21);
             this._fullPublish.Name = "_fullPublish";
-            this._fullPublish.Size = new System.Drawing.Size(103, 23);
+            this._fullPublish.Size = new System.Drawing.Size(126, 27);
             this._fullPublish.TabIndex = 6;
             this._fullPublish.Text = "הפקה מלאה";
             this._fullPublish.UseVisualStyleBackColor = true;
@@ -422,16 +424,16 @@ namespace OfflinePackageGenerator
             // catalogLabel
             // 
             this.catalogLabel.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(100)))), ((int)(((byte)(109)))), ((int)(((byte)(123)))));
-            this.catalogLabel.Location = new System.Drawing.Point(680, 86);
+            this.catalogLabel.Location = new System.Drawing.Point(466, 19);
             this.catalogLabel.Name = "catalogLabel";
-            this.catalogLabel.Size = new System.Drawing.Size(95, 22);
+            this.catalogLabel.Size = new System.Drawing.Size(107, 22);
             this.catalogLabel.TabIndex = 3;
             this.catalogLabel.Text = "מס קטלוגים:";
             this.catalogLabel.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
             // 
             // MainForm
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
+            this.AutoScaleDimensions = new System.Drawing.SizeF(9F, 23F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(242)))), ((int)(((byte)(245)))), ((int)(((byte)(249)))));
             this.ClientSize = new System.Drawing.Size(953, 571);

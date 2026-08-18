@@ -151,11 +151,11 @@ namespace OfflinePackageGenerator
                                         _log.Warn($"Merge into main failed for [{map.Target}] from {perPath}: {mergeEx.Message}");
                                     }
                                 }
-                                // TMP tables are written only to the per-catalog mdb by ExportCatalogAsync;
-                                // pull them into main here so the final flatten still works.
-                                try { await main.ExecuteAsync($"INSERT INTO T_CAT_NODES_TMP SELECT * FROM T_CAT_NODES_TMP IN '{quotedPerPath}'"); }
+                                
+                                // Pull final T_CAT_NODES/T_CAT_CATALOG_PKEYS from this catalog into main's TMP tables
+                                try { await main.ExecuteAsync($"INSERT INTO T_CAT_NODES_TMP SELECT * FROM T_CAT_NODES IN '{quotedPerPath}'"); }
                                 catch (Exception ex) { _log.Warn($"Merge T_CAT_NODES_TMP failed from {perPath}: {ex.Message}"); }
-                                try { await main.ExecuteAsync($"INSERT INTO T_CAT_CATALOG_PKEYS_TMP SELECT * FROM T_CAT_CATALOG_PKEYS_TMP IN '{quotedPerPath}'"); }
+                                try { await main.ExecuteAsync($"INSERT INTO T_CAT_CATALOG_PKEYS_TMP SELECT * FROM T_CAT_CATALOG_PKEYS IN '{quotedPerPath}'"); }
                                 catch (Exception ex) { _log.Warn($"Merge T_CAT_CATALOG_PKEYS_TMP failed from {perPath}: {ex.Message}"); }
                             }
                             finally { mergeGate.Release(); }
@@ -275,6 +275,8 @@ SELECT * FROM tree OPTION (MAXRECURSION 0)", new Dictionary<string, object> { ["
                 if (map.Target == "T_CAT_CATALOG" && data.Columns.Contains("PIMPORTSTATUS")) foreach (DataRow r in data.Rows) r["PIMPORTSTATUS"] = catalogIndex;
                 await InsertReported(single, map.Target, data, catalog.Key, loaded.ElapsedMs);
             }
+            
+            // Move TMP data to final tables in single MDB (must happen BEFORE merge to main)
             await single.ExecuteAsync("INSERT INTO T_CAT_NODES (PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20) SELECT DISTINCT PKEY,PPARENTKEY,POBJECTTYPE,PGLOBALSTATUS,PNPROP1,PNPROP2,PNPROP3,PNPROP4,PNPROP5,PNPROP6,PNPROP7,PNPROP8,PNPROP9,PNPROP10,PNPROP11,PNPROP12,PNPROP13,PNPROP14,PNPROP15,PNPROP16,PNPROP17,PNPROP18,PNPROP19,PNPROP20 FROM T_CAT_NODES_TMP");
             await single.ExecuteAsync("INSERT INTO T_CAT_CATALOG_PKEYS SELECT DISTINCT * FROM T_CAT_CATALOG_PKEYS_TMP");
         }
